@@ -30,36 +30,31 @@ static Var builtin_vars[] = {
 
 #define builtin_vars_count sizeof(builtin_vars)/sizeof(builtin_vars[0])
 
-static Func builtin_funcs[] = {
-    (Func){
+static FuncBuiltIn builtin_funcs[] = {
+    (FuncBuiltIn){
         .name = "sin",
         .func = sin_func,
         .args_count = 1,
-        .constant = true,
     },
-    (Func){
+    (FuncBuiltIn){
         .name = "cos",
         .func = cos_func,
         .args_count = 1,
-        .constant = true,
     },
-    (Func){
+    (FuncBuiltIn){
         .name = "tg",
         .func = tg_func,
         .args_count = 1,
-        .constant = true,
     },
-    (Func){
+    (FuncBuiltIn){
         .name = "ctg",
         .func = ctg_func,
         .args_count = 1,
-        .constant = true,
     },
-    (Func){
+    (FuncBuiltIn){
         .name = "log",
         .func = log_func,
         .args_count = 2,
-        .constant = true,
     },
 };
 
@@ -69,14 +64,27 @@ Var *alloc_var(char *name, double val, bool constant) {
     Var *var = (Var*)malloc(sizeof(Var));
     assert(var != NULL && "Memory allocation failed");
 
-    var->name = name;
+    var->name = strdup(name);
     var->val = val;
     var->constant = constant;
     
     return var;
 }
 
-bool get_var(Executor *e, const char *name, size_t name_len, Var **variable) {
+FuncCustom *alloc_func(char *name, Patterns args, AST_Node *body, bool constant) {
+    FuncCustom *func = (FuncCustom*)malloc(sizeof(FuncCustom));
+    assert(func != NULL && "Memory allocation failed");
+
+    func->kind = FUNC_CUSTOM;
+    func->name = strdup(name);
+    func->body = body;
+    func->args = args;
+    func->constant = constant;
+
+    return func;
+}
+
+bool get_var(Scope *scope, const char *name, size_t name_len, Var **variable) {
     for (size_t i = 0; i < builtin_vars_count; ++i) {
         if (strncmp(name, builtin_vars[i].name, name_len) == 0) {
             *variable = &builtin_vars[i];
@@ -84,30 +92,30 @@ bool get_var(Executor *e, const char *name, size_t name_len, Var **variable) {
         }
     }
 
-    *variable = hm_get(e->vars, name);
+    *variable = hm_get(scope->vars, name);
     return *variable != NULL;
 }
 
-bool get_func(Executor *e, const char *name, size_t name_len, Func **func) {
+bool get_func(Scope *scope, const char *name, size_t name_len, Func **func) {
     for (size_t i = 0; i < builtin_funcs_count; ++i) {
         if (strncmp(name, builtin_funcs[i].name, name_len) == 0) {
-            *func = &builtin_funcs[i];
+            *func = (void*)&builtin_funcs[i];
             return true;
         }
     }
 
-    *func = hm_get(e->funcs, name);
+    *func = hm_get(scope->funcs, name);
     return *func != NULL;
 }
 
-bool resolve_name(Executor *e, AST_Node *node, Var **var) {
+bool resolve_name(Scope *scope, AST_Node *node, Var **var) {
     AST_NodeName *name_node = (void*)node;
-    return get_var(e, name_node->name, strlen(name_node->name), var) && var != NULL;
+    return get_var(scope, name_node->name, strlen(name_node->name), var) && var != NULL;
 }
 
-bool resolve_func(Executor *e, AST_Node *node, Func **func) {
+bool resolve_func(Scope *scope, AST_Node *node, Func **func) {
     AST_NodeCall *call_node = (void*)node;
-    return get_func(e, call_node->name, strlen(call_node->name), func) && func != NULL;
+    return get_func(scope, call_node->name, strlen(call_node->name), func) && func != NULL;
 }
 
 bool is_node_value(AST_Node *node) {
@@ -122,7 +130,11 @@ bool is_assignment(AST_Node *node) {
     return result;
 }
 
-ErrorKind get_node_value(Executor *e, AST_Node *node, double *val) {
+ErrorKind get_node_value(Scope *scope, AST_Node *node, double *val) {
+    if (node->kind == AST_ERROR) {
+        return ((AST_NodeError*)node)->err;
+    }
+
     if (!is_node_value(node)) {
         return ERROR_NOT_DEFINED;
     }
@@ -134,7 +146,7 @@ ErrorKind get_node_value(Executor *e, AST_Node *node, double *val) {
 
         case AST_NAME: {
             Var *var = NULL;
-            if (!resolve_name(e, node, &var) || var == NULL) {
+            if (!resolve_name(scope, node, &var) || var == NULL) {
                 return ERROR_NOT_DEFINED;
             }
 
@@ -143,12 +155,12 @@ ErrorKind get_node_value(Executor *e, AST_Node *node, double *val) {
 
         case AST_CALL: {
             Func *func = NULL;
-            if (!resolve_func(e, node, &func) || func == NULL) {
+            if (!resolve_func(scope, node, &func) || func == NULL) {
                 return ERROR_NOT_DEFINED;
             }
 
             AST_NodeCall *call = ((AST_NodeCall*)node);
-            ErrorKind err = exec_func(e, func, call->args, val);
+            ErrorKind err = exec_func(scope, func, call->args, val);
             if (err != ERROR_NONE) {
                 return err;
             }
@@ -160,16 +172,16 @@ ErrorKind get_node_value(Executor *e, AST_Node *node, double *val) {
     return ERROR_NONE;
 }
 
-AST_Node *execute_binop(Executor *e, AST_Node *root) {
+AST_Node *execute_binop(Scope *scope, AST_Node *root) {
     assert(root->kind == AST_BINOP);
 
     AST_NodeBinOp *binop = (void*)root;
 
     AST_Node *lhs = binop->lhs;
     if (!is_assignment(root)) {
-        lhs = execute(e, binop->lhs);
+        lhs = execute_expr(scope, binop->lhs);
     }
-    AST_Node *rhs = execute(e, binop->rhs);
+    AST_Node *rhs = execute_expr(scope, binop->rhs);
 
     if (lhs->kind == AST_ERROR) {
         return lhs;
@@ -183,12 +195,12 @@ AST_Node *execute_binop(Executor *e, AST_Node *root) {
     double rhs_num;
     double res = 0;
 
-    ErrorKind err = get_node_value(e, lhs, &lhs_num);
+    ErrorKind err = get_node_value(scope, lhs, &lhs_num);
     if (!is_assignment(root) && err != ERROR_NONE) {
         return (void*)alloc_error(err);
     }
 
-    err = get_node_value(e, rhs, &rhs_num);
+    err = get_node_value(scope, rhs, &rhs_num);
     if (err != ERROR_NONE) {
         return (void*)alloc_error(err);
     }
@@ -236,14 +248,14 @@ AST_Node *execute_binop(Executor *e, AST_Node *root) {
             }
 
             double val = 0;
-            err = get_node_value(e, rhs, &val);
+            err = get_node_value(scope, rhs, &val);
             if (err != ERROR_NONE) {
                 return (void*)alloc_error(err);
             }
             
             char *name = ((AST_NodeName*)lhs)->name;
             Var *var = alloc_var(name, val, false);
-            hm_put(e->vars, name, (void*)var);
+            hm_put(scope->vars, name, (void*)var);
 
             res = val;
         } break;
@@ -254,18 +266,18 @@ AST_Node *execute_binop(Executor *e, AST_Node *root) {
     return (void*)alloc_num(res);
 }
 
-AST_Node *execute_unop(Executor *e, AST_Node *root) {
+AST_Node *execute_unop(Scope *scope, AST_Node *root) {
     assert(root->kind == AST_UNOP);
 
     AST_NodeUnOp *unop = (void*)root;
-    AST_Node *expr = execute(e, unop->expr);
+    AST_Node *expr = execute_expr(scope, unop->expr);
 
     if (expr->kind == AST_ERROR) {
         return expr;
     }
 
     double value;
-    ErrorKind err = get_node_value(e, expr, &value);
+    ErrorKind err = get_node_value(scope, expr, &value);
     if (err != ERROR_NONE) {
         return (void*)alloc_error(err);
     }
@@ -279,27 +291,17 @@ AST_Node *execute_unop(Executor *e, AST_Node *root) {
     assert(0 && "UNREACHABLE");
 }
 
-AST_Node *unwrap_name(Executor *e, AST_Node *root) {
-    double val;
-    ErrorKind err = get_node_value(e, root, &val);
-    if (err != ERROR_NONE) {
-        return (void*)alloc_error(err);
-    }
-            
-    return (void*)alloc_num(val);
-}
-
-AST_Node *execute_call(Executor *e, AST_Node *node) {
+AST_Node *execute_call(Scope *scope, AST_Node *node) {
     assert(node->kind == AST_CALL);
 
     AST_NodeCall *call = (AST_NodeCall*)node;
     Func *func;
-    if (!resolve_func(e, node, &func)) {
+    if (!resolve_func(scope, node, &func)) {
         return (void*)alloc_error(ERROR_NOT_DEFINED);
     }
 
     double result = 0;
-    ErrorKind err = exec_func(e, func, call->args, &result);
+    ErrorKind err = exec_func(scope, func, call->args, &result);
     if (err != ERROR_NONE) {
         return (void*)alloc_error(err);
     }
@@ -307,38 +309,88 @@ AST_Node *execute_call(Executor *e, AST_Node *node) {
     return (void*)alloc_num(result);
 }
 
-AST_Node *execute(Executor *e, AST_Node *root) {
+AST_Node *unwrap_name(Scope *scope, AST_Node *root) {
+    double val;
+    ErrorKind err = get_node_value(scope, root, &val);
+    if (err != ERROR_NONE) {
+        return (void*)alloc_error(err);
+    }
+            
+    return (void*)alloc_num(val);
+}
+
+AST_Node *execute_expr(Scope *scope, AST_Node *root) {
     AST_Node *node = NULL;
 
     switch (root->kind) {
         case AST_BINOP: {
-            node = execute_binop(e, root);
+            node = execute_binop(scope, root);
         } break;
 
         case AST_UNOP: {
-            node = execute_unop(e, root);
+            node = execute_unop(scope, root);
         } break;
 
         case AST_CALL: {
-            node = execute_call(e, root);
+            node = execute_call(scope, root);
         } break;
             
         case AST_NAME: {
-            node = unwrap_name(e, root);
+            node = unwrap_name(scope, root);
         } break;
             
-        case AST_NUM:
+        case AST_NUM: {
+            AST_NodeNum *num_node = (AST_NodeNum*)root;
+            node = (void*)alloc_num(num_node->val);
+        } break;
+            
         case AST_ERROR: {
-            node = root;
+            AST_NodeError *num_node = (AST_NodeError*)root;
+            node = (void*)alloc_error(num_node->err);
         } break;
 
         default: break;
     }
 
     return node;
-} 
+}
 
-void executor_init(Executor *e) {
-    e->vars = hm_alloc();
-    e->funcs = hm_alloc();
+void register_def(Scope *scope, AST_Node *root) {
+    assert(root->kind == AST_DEF);
+
+    AST_NodeDef *def = (AST_NodeDef*)root;
+    FuncCustom *func = alloc_func(def->name, def->args, def->body, false);
+
+    assert(hm_put(scope->funcs, def->name, func) == 0 && "Failed to register function.");
+}
+
+Output execute(Scope *scope, AST_Node *root) {
+    Output output = {
+        .result = 0,
+        .err = ERROR_NONE,
+        .has_output = false,
+    };
+
+    switch (root->kind) {
+        case AST_DEF: {
+            register_def(scope, root);
+        } break;
+
+        default: {
+            AST_Node *node = execute_expr(scope, root);
+            
+            output.err = get_node_value(scope, node, &output.result);
+            output.has_output = true;
+            
+            ast_free(node);
+        }
+    }
+
+    ast_free(root);
+    return output;
+}
+
+void scope_init(Scope *scope) {
+    scope->vars = hm_alloc();
+    scope->funcs = hm_alloc();
 }

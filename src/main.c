@@ -3,18 +3,18 @@
 #include <string.h>
 #include <stdbool.h>
 
-#include "executor/executor.h"
-#include "parser/parser.h"
 #include "lexer/lexer.h"
+#include "parser/parser.h"
+#include "executor/executor.h"
 
-void print_error(AST_NodeError *err) {
-    if (err->kind == ERROR_NONE) {
+void print_error(ErrorKind err) {
+    if (err == ERROR_NONE) {
         return;
     }
     
     printf("ERROR: ");
 
-    switch (err->err) {
+    switch (err) {
         case ERROR_WRONG_NUMBER_FORMAT: {
             printf("Wrong number format.\n");
         } break;
@@ -51,7 +51,19 @@ void print_error(AST_NodeError *err) {
             printf("Too many arguments.\n");
         } break;
 
+        case ERROR_RECURSION_LIMIT_EXCEEDED: {
+            printf("Recursion limit exceeded.\n");
+        } break;
+
         default: break;
+    }
+}
+
+void print_result(double result) {
+    if (result == (long long)result) {
+        printf("%lld\n", (long long)result);
+    } else {
+        printf("%.6f\n", result);
     }
 }
 
@@ -66,8 +78,8 @@ void sanitize_expr(char *expr, size_t expr_len) {
 int main(void) {
     char expr[1024+1];
     
-    Executor e = {0};
-    executor_init(&e);
+    Scope scope = {0};
+    scope_init(&scope);
     
     while (true) {
         memset(expr, 0, 1024);
@@ -84,23 +96,14 @@ int main(void) {
         
         lexer_init(&l);
     
-        AST_Node *parsed = parse_expr(&l, 0);
-        AST_Node *result = execute(&e, parsed);
+        AST_Node *parsed = parse(&l);
+        Output output = execute(&scope, parsed);
 
-        switch (result->kind) {
-            case AST_NUM: {
-                AST_NodeNum *num = (void*)result;
-                printf("%f\n", num->val);
-            } break;
-
-            case AST_ERROR: {
-                AST_NodeError *err = (void*)result;
-                print_error(err);
-            } break;
-            
-            default: break;
+        if (output.err != ERROR_NONE) {
+            print_error(output.err);
         }
-
-        ast_free(parsed);
+        else if (output.has_output) {
+            print_result(output.result);
+        }
     }
 }

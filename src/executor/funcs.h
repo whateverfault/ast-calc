@@ -4,7 +4,7 @@
 #include  "executor.h"
 #include "parser/parser.h"
 
-ErrorKind exec_func(Executor *e, Func *func, Args args, double *result);
+ErrorKind exec_func(Scope *scope, Func *func, Args args, double *result);
 
 ErrorKind sin_func(double *args, double *result);
 ErrorKind cos_func(double *args, double *result);

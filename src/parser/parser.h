@@ -18,6 +18,7 @@ typedef enum {
 
     ERROR_TOO_FEW_ARGS,
     ERROR_TOO_MANY_ARGS,
+    ERROR_RECURSION_LIMIT_EXCEEDED,
 } ErrorKind;
 
 typedef enum {
@@ -26,6 +27,7 @@ typedef enum {
     AST_NUM,
     AST_NAME,
     AST_CALL,
+    AST_DEF,
     AST_ERROR,
 } AST_Kind;
 
@@ -46,12 +48,19 @@ typedef enum {
 } UnaryOp;
 
 typedef struct AST_Node AST_Node;
+typedef struct AST_NodeName AST_NodeName;
 
 typedef struct {
     AST_Node **items;
     size_t count;
     size_t capacity;
 } Args;
+
+typedef struct {
+    AST_NodeName **items;
+    size_t count;
+    size_t capacity;
+} Patterns;
 
 typedef struct AST_Node {
     AST_FIELDS
@@ -75,7 +84,7 @@ typedef struct {
     double val;
 } AST_NodeNum;
 
-typedef struct {
+typedef struct AST_NodeName {
     AST_FIELDS
     char *name;
 } AST_NodeName;
@@ -85,6 +94,13 @@ typedef struct {
     char *name;
     Args args;
 } AST_NodeCall;
+
+typedef struct {
+    AST_FIELDS
+    char *name;
+    Patterns args;
+    AST_Node *body;
+} AST_NodeDef;
 
 typedef struct {
     AST_FIELDS
@@ -106,5 +122,6 @@ AST_NodeError *alloc_error(ErrorKind err);
 
 AST_Node *parse_prefix_expr(Lexer *l);
 AST_Node *parse_expr(Lexer *l, size_t min_prec);
+AST_Node *parse(Lexer *l);
 
 #endif //PARSER_H

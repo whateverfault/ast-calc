@@ -11,6 +11,7 @@ typedef enum {
     TOKEN_OP,
     TOKEN_NUM,
     TOKEN_NAME,
+    TOKEN_KW_DEF,
     
     TOKEN_LPAREN,
     TOKEN_RPAREN,

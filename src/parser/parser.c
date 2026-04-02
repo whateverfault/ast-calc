@@ -49,7 +49,7 @@ AST_NodeError *alloc_error(ErrorKind err) {
 AST_NodeNum *alloc_num(double val) {
     AST_NodeNum *tok = (AST_NodeNum*)malloc(sizeof(AST_NodeNum));
     assert(tok != NULL && "Memory allocation failed");
-
+    
     tok->kind = AST_NUM;
     tok->val = val;
     
@@ -96,6 +96,18 @@ AST_NodeCall *alloc_call(char *name, Args args) {
     tok->kind = AST_CALL;
     tok->name = name;
     tok->args = args;
+    
+    return tok;
+}
+
+AST_NodeDef *alloc_def(char *name, Patterns args, AST_Node *body) {
+    AST_NodeDef *tok = (AST_NodeDef*)malloc(sizeof(AST_NodeDef));
+    assert(tok != NULL && "Memory allocation failed");
+
+    tok->kind = AST_DEF;
+    tok->name = name;
+    tok->args = args;
+    tok->body = body;
     
     return tok;
 }
@@ -219,6 +231,8 @@ AST_Node *get_number(Lexer *l, double *number) {
         return (void*)alloc_error(ERROR_VALUE_OUT_OF_RANGE);
     }
 
+    free(l->cur.val);
+    
     lexer_next(l);
     *number = num;
     return NULL;
@@ -273,36 +287,54 @@ AST_Node *parse_prefix_expr(Lexer *l) {
     return (void*)alloc_error(ERROR_UNEXPECTED_TOKEN);
 }
 
+ErrorKind parse_args(Lexer *l, Args *args) {
+    Args parsed = {0};
+    while (l->cur.kind != TOKEN_RPAREN) {
+        if (l->cur.kind == TOKEN_EOF) {
+            da_free(parsed);
+            return ERROR_UNMATCHED_PAREN;
+        }
+
+        AST_Node *expr = parse_expr(l, 0);
+        da_append(&parsed, expr);
+
+        if (l->cur.kind == TOKEN_COMMA) {
+            lexer_next(l);
+        }
+    }
+
+    lexer_next(l);
+
+    *args = parsed;
+    return ERROR_NONE;
+}
+
+AST_Node *parse_call_expr(Lexer *l, AST_Node *node) {
+    assert(l->cur.kind == TOKEN_LPAREN);
+    lexer_next(l);
+            
+    if (node->kind != AST_NAME) {
+        ast_free(node);
+        return (void*)alloc_error(ERROR_UNEXPECTED_TOKEN);
+    }
+
+    char *name = strdup(((AST_NodeName*)node)->name);
+
+    Args args;
+    ErrorKind err = parse_args(l, &args);
+    if (err != ERROR_NONE) {
+        free(name);
+        return (void*)alloc_error(err);
+    }
+            
+    node = (void*)alloc_call(name, args);
+    return node;
+}
+
 AST_Node *parse_postfix_expr(Lexer *l, AST_Node *node) {
     switch (l->cur.kind) {
         case TOKEN_LPAREN: {
-            lexer_next(l);
-            
-            if (node->kind != AST_NAME) {
-                ast_free(node);
-                return (void*)alloc_error(ERROR_UNEXPECTED_TOKEN);
-            }
-
-            char *name = strdup(((AST_NodeName*)node)->name);
-            
-            Args args = {0};
-            while (l->cur.kind != TOKEN_RPAREN) {
-                if (l->cur.kind == TOKEN_EOF) {
-                    free(name);
-                    da_free(args);
-                    return (void*)alloc_error(ERROR_UNMATCHED_PAREN);
-                }
-
-                AST_Node *expr = parse_expr(l, 0);
-                da_append(&args, expr);
-
-                if (l->cur.kind == TOKEN_COMMA) {
-                    lexer_next(l);
-                }
-            }
-            
-            node = (void*)alloc_call(name, args);
-            lexer_next(l);
+            node = parse_call_expr(l, node);
         } break;
 
         default: break;
@@ -327,4 +359,102 @@ AST_Node *parse_expr(Lexer *l, size_t min_prec) {
     }
     
     return lhs;
+}
+
+ErrorKind parse_patterns(Lexer *l, Patterns *args) {
+    Patterns parsed = {0};
+    while (l->cur.kind != TOKEN_RPAREN) {
+        if (l->cur.kind == TOKEN_EOF) {
+            da_free(parsed);
+            return ERROR_UNMATCHED_PAREN;
+        }
+
+        AST_Node *expr = parse_expr(l, 0);
+        if (expr->kind != AST_NAME) {
+            da_free(parsed);
+            return ERROR_UNEXPECTED_TOKEN;
+        }
+        
+        da_append(&parsed, (void*)expr);
+
+        if (l->cur.kind == TOKEN_COMMA) {
+            lexer_next(l);
+        }
+    }
+
+    lexer_next(l);
+
+    *args = parsed;
+    return ERROR_NONE;
+}
+
+AST_Node *parse_def(Lexer *l) {
+    assert(l->cur.kind == TOKEN_KW_DEF);
+
+    lexer_next(l);
+
+    if (l->cur.kind != TOKEN_NAME) {
+        free(l->cur.val);
+        return (void*)alloc_error(ERROR_UNEXPECTED_TOKEN);
+    }
+    
+    char *name = l->cur.val;
+
+    lexer_next(l);
+
+    if (l->cur.kind != TOKEN_LPAREN) {
+        free(l->cur.val);
+        return (void*)alloc_error(ERROR_UNEXPECTED_TOKEN);
+    }
+
+    lexer_next(l);
+    
+    Patterns args;
+    ErrorKind err = parse_patterns(l, &args);
+    if (err != ERROR_NONE) {
+        free(name);
+        return (void*)alloc_error(err);
+    }
+
+    if (!is_binop(l->cur) || get_binop(l->cur) != BINOP_EQ) {
+        free(name);
+        return (void*)alloc_error(ERROR_UNEXPECTED_TOKEN);
+    }
+
+    lexer_next(l);
+
+    AST_Node *body = parse_expr(l, 0);
+    if (body->kind == AST_ERROR){
+        return body;
+    }
+
+    return (void*)alloc_def(name, args, body);
+}
+
+AST_Node *parse_stmt(Lexer *l) {
+    AST_Node *node = NULL;
+    
+    switch (l->cur.kind) {
+        case TOKEN_KW_DEF: {
+            node = parse_def(l);
+        } break;
+
+        default: {
+            node = (void*)alloc_error(ERROR_UNEXPECTED_TOKEN);
+        } break;
+    }
+    
+    return node;
+}
+
+AST_Node *parse(Lexer *l) {
+    switch (l->cur.kind) {
+        case TOKEN_KW_DEF: {
+            return parse_stmt(l);
+        }
+
+        default: {
+            return parse_expr(l, 0);
+        }
+    }
 }

@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define CURRENT(l) (l)->source[(l)->pos]
 #define INBOUNDS(l) ((l)->pos < (l)->source_len && CURRENT(l) != '\0')
@@ -50,7 +51,7 @@ Token lexer_get_number(Lexer *l) {
 Token lexer_get_name(Lexer *l) {
     size_t start = l->pos;
     
-    while (INBOUNDS(l) && CURRENT(l) != ' ' && CURRENT(l) != '(' && CURRENT(l) != ')' && CURRENT(l) != '.' && !is_op(CURRENT(l))) {
+    while (INBOUNDS(l) && CURRENT(l) != ' ' && CURRENT(l) != '(' && CURRENT(l) != ')' && CURRENT(l) != '.' && CURRENT(l) != ',' && !is_op(CURRENT(l))) {
         ++l->pos;
     }
         
@@ -163,6 +164,10 @@ Token lexer_next(Lexer *l) {
         }
         else {
             tok = lexer_get_name(l);
+
+            if (strncmp(tok.val, "def", strlen(tok.val)) == 0) {
+                tok.kind = TOKEN_KW_DEF;
+            }
         }
 
         --l->pos;
